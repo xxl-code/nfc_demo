@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>安卓NFC H5 Demo</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { padding: 20px; font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; }
+        h1 { color: #333; margin-bottom: 20px; font-size: 22px; }
+        .btn-group { margin: 20px 0; }
+        button {
+            padding: 12px 24px;
+            margin-right: 10px;
+            margin-bottom: 10px;
+            background: #2196F3;
+            color: white;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 16px;
+        }
+        button:disabled { background: #ccc; cursor: not-allowed; }
+        #log-container {
+            margin-top: 20px;
+            padding: 15px;
+            border: 1px solid #eee;
+            border-radius: 6px;
+            min-height: 300px;
+            max-height: 400px;
+            overflow-y: auto;
+            font-size: 14px;
+            line-height: 1.6;
+        }
+        .log-info { color: #666; }
+        .log-success { color: #4CAF50; }
+        .log-error { color: #F44336; }
+        .log-warning { color: #FF9800; }
+    </style>
+</head>
+<body>
+    <h1>安卓NFC H5 Demo（读写测试）</h1>
+    
+    <div class="btn-group">
+        <button id="checkSupport">1. 检测NFC支持性</button>
+        <button id="startRead">2. 读取NFC标签</button>
+        <button id="startWrite">3. 写入NFC标签</button>
+        <button id="stopScan">4. 停止监听</button>
+    </div>
+
+    <div id="log-container"></div>
+
+    <script>
+        // ========== 全局变量 ==========
+        const logContainer = document.getElementById('log-container');
+        let ndefReader = null; // NFC实例
+        let isScanning = false; // 是否正在扫描
+
+        // ========== 工具函数：日志输出 ==========
+        function log(message, type = 'info') {
+            const logItem = document.createElement('div');
+            logItem.className = `log-${type}`;
+            logItem.innerHTML = `[${new Date().toLocaleTimeString()}] ${message}`;
+            logContainer.appendChild(logItem);
+            // 自动滚动到底部
+            logContainer.scrollTop = logContainer.scrollHeight;
+            // 控制台同步输出
+            console[type === 'error' ? 'error' : type === 'success' ? 'log' : type === 'warning' ? 'warn' : 'log'](message);
+        }
+
+        // ========== 步骤1：检测NFC支持性 ==========
+        document.getElementById('checkSupport').addEventListener('click', () => {
+            log('开始检测NFC环境...');
+            
+            // 1. 检测是否为移动端（电脑端无NFC）
+            if (!/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent)) {
+                log('❌ 当前设备非移动端，无法测试NFC', 'error');
+                disableAllButtons();
+                return;
+            }
+
+            // 2. 检测是否为安卓（iOS仅支持读取，且限制多）
+            const isAndroid = /Android/i.test(navigator.userAgent);
+            if (!isAndroid) {
+                log('⚠️ 检测到iOS设备，仅支持读取NDEF标签，写入功能禁用', 'warning');
+                document.getElementById('startWrite').disabled = true;
+            } else {
+                log('✅ 检测到Android设备，支持NFC读写', 'success');
+            }
+
+            // 3. 检测NDEFReader API是否存在（核心）
+            if (!('NDEFReader' in window)) {
+                log('❌ 当前浏览器不支持Web NFC API', 'error');
+                log('💡 原因：可能是非Chrome/Edge浏览器、非HTTPS/localhost环境、浏览器禁用了Web NFC', 'warning');
+                disableAllButtons();
+                return;
+            } else {
+                log('✅ 浏览器支持Web NFC API', 'success');
+            }
+
+            // 4. 检测是否为安全上下文（HTTPS/localhost）
+            if (!window.isSecureContext) {
+                log('⚠️ 当前环境非安全上下文（非HTTPS/localhost），NFC API可能无法正常工作', 'warning');
+                log('💡 建议使用localhost或HTTPS环境测试', 'warning');
+            } else {
+                log('✅ 当前环境为安全上下文（HTTPS/localhost）', 'success');
+            }
+
+            log('✅ 环境检测完成，可开始测试NFC读写', 'success');
+        });
+
+        // ========== 步骤2：读取NFC标签 ==========
+        document.getElementById('startRead').addEventListener('click', async () => {
+            if (isScanning) {
+                log('⚠️ 已在扫描中，请勿重复点击', 'warning');
+                return;
+            }
+
+            log('🔍 开始扫描NFC标签，请将标签靠近手机背部NFC感应区（通常在摄像头附近）');
+            try {
+                // 创建NFC实例
+                ndefReader = new NDEFReader();
+                isScanning = true;
+                document.getElementById('startRead').disabled = true;
+                document.getElementById('stopScan').disabled = false;
+
+                // 启动扫描（触发权限请求）
+                await ndefReader.scan();
+                log('✅ 扫描已启动，等待检测NFC标签...', 'success');
+
+                // 监听标签读取成功事件
+                ndefReader.onreading = (event) => {
+                    log('📌 检测到NFC标签，开始解析数据...');
+                    const { records } = event.message; // 标签中的NDEF记录数组
+
+                    if (records.length === 0) {
+                        log('⚠️ NFC标签无数据', 'warning');
+                        return;
+                    }
+
+                    // 遍历解析所有记录
+                    records.forEach((record, index) => {
+                        log(`--- 解析第${index+1}条记录 ---`);
+                        parseNDEFRecord(record);
+                    });
+                };
+
+                // 监听读取错误事件
+                ndefReader.onreadingerror = (event) => {
+                    log(`❌ 读取NFC标签失败：${event.message || '标签格式不支持/标签损坏'}`, 'error');
+                };
+
+            } catch (error) {
+                log(`❌ 启动扫描失败：${error.message}`, 'error');
+                // 常见错误处理
+                if (error.message.includes('Permission denied')) {
+                    log('💡 请在手机设置中授予浏览器NFC权限，并确保NFC开关已开启', 'warning');
+                } else if (error.message.includes('NFC permission denied')) {
+                    log('💡 浏览器请求NFC权限被拒绝，请重新加载页面并允许权限', 'warning');
+                } else if (error.message.includes('No NFC adapter')) {
+                    log('💡 手机未开启NFC开关，请前往设置开启', 'warning');
+                }
+                resetScanState();
+            }
+        });
+
+        // ========== 步骤3：写入NFC标签 ==========
+        document.getElementById('startWrite').addEventListener('click', async () => {
+            log('✍️ 准备写入NFC标签，请将空白NDEF标签靠近手机背部NFC感应区');
+            try {
+                ndefReader = new NDEFReader();
+
+                // 定义要写入的NDEF数据（支持多类型）
+                const writeData = {
+                    records: [
+                        // 记录1：文本类型（核心）
+                        {
+                            recordType: 'text', // 记录类型：文本
+                            data: 'NFC Demo 测试内容', // 写入的文本
+                            encoding: 'utf-8', // 编码
+                            lang: 'zh-CN' // 语言
+                        },
+                        // 可选：记录2：URL类型
+                        // {
+                        //     recordType: 'url',
+                        //     data: 'https://www.example.com'
+                        // },
+                        // 可选：记录3：JSON（MIME类型）
+                        // {
+                        //     recordType: 'mime',
+                        //     mediaType: 'application/json',
+                        //     data: JSON.stringify({ name: 'NFC测试', time: new Date().toLocaleString() })
+                        // }
+                    ]
+                };
+
+                // 写入数据
+                await ndefReader.write(writeData);
+                log('✅ NFC标签写入成功！可点击「读取NFC标签」验证', 'success');
+
+            } catch (error) {
+                log(`❌ 写入NFC标签失败：${error.message}`, 'error');
+                // 常见写入错误处理
+                if (error.message.includes('not writable')) {
+                    log('💡 标签为只读状态，请更换空白可写的NDEF标签', 'warning');
+                } else if (error.message.includes('No tag found')) {
+                    log('💡 未检测到NFC标签，请确保标签靠近感应区', 'warning');
+                } else if (error.message.includes('Tag lost')) {
+                    log('💡 标签离开感应区过快，请重新尝试', 'warning');
+                }
+            }
+        });
+
+        // ========== 步骤4：停止NFC监听 ==========
+        document.getElementById('stopScan').addEventListener('click', () => {
+            if (!isScanning) {
+                log('⚠️ 未在扫描中，无需停止', 'warning');
+                return;
+            }
+
+            log('🛑 停止NFC扫描...');
+            resetScanState();
+            log('✅ NFC扫描已停止', 'success');
+        });
+
+        // ========== 辅助函数：解析NDEF记录 ==========
+        function parseNDEFRecord(record) {
+            switch (record.recordType) {
+                case 'text':
+                    // 解析文本
+                    const textDecoder = new TextDecoder(record.encoding || 'utf-8');
+                    const text = textDecoder.decode(record.data);
+                    log(`✅ 文本类型：${text}`, 'success');
+                    break;
+                case 'url':
+                    // 解析URL
+                    const urlDecoder = new TextDecoder();
+                    const url = urlDecoder.decode(record.data);
+                    log(`✅ URL类型：${url}`, 'success');
+                    break;
+                case 'mime':
+                    // 解析MIME类型（如JSON）
+                    const mimeDecoder = new TextDecoder();
+                    const mimeData = mimeDecoder.decode(record.data);
+                    log(`✅ MIME类型（${record.mediaType}）：${mimeData}`, 'success');
+                    break;
+                case 'empty':
+                    log('⚠️ 空记录', 'warning');
+                    break;
+                default:
+                    log(`⚠️ 不支持的记录类型：${record.recordType}`, 'warning');
+                    // 输出原始数据（十六进制）
+                    log(`原始数据（十六进制）：${Array.from(record.data).map(b => b.toString(16).padStart(2, '0')).join(' ')}`, 'info');
+                    break;
+            }
+        }
+
+        // ========== 辅助函数：禁用所有按钮 ==========
+        function disableAllButtons() {
+            document.getElementById('startRead').disabled = true;
+            document.getElementById('startWrite').disabled = true;
+            document.getElementById('stopScan').disabled = true;
+        }
+
+        // ========== 辅助函数：重置扫描状态 ==========
+        function resetScanState() {
+            if (ndefReader) {
+                // 清空监听事件
+                ndefReader.onreading = null;
+                ndefReader.onreadingerror = null;
+                ndefReader = null;
+            }
+            isScanning = false;
+            document.getElementById('startRead').disabled = false;
+            document.getElementById('stopScan').disabled = true;
+        }
+
+        // ========== 页面卸载时停止扫描 ==========
+        window.addEventListener('beforeunload', () => {
+            if (isScanning) {
+                resetScanState();
+                log('页面卸载，已停止NFC监听', 'info');
+            }
+        });
+    </script>
+</body>
+</html>
